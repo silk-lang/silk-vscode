@@ -66,7 +66,7 @@
     }
   },
   "scripts": {
-    "test": "vscode-tmgrammar-test \"test/grammar/**/*.silk\"",
+    "test": "node --test test/client/ownership.cjs && vscode-tmgrammar-test \"test/grammar/**/*.silk\"",
     "package": "bun run build && vsce package --no-dependencies",
     "changeset": "changeset",
     "version": "changeset version && bun install --lockfile-only",

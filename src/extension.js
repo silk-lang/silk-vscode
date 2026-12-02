@@ -12,7 +12,7 @@
 // one more server, which lists them by path.
 const vscode = require('vscode')
 const { execFile } = require('node:child_process')
-const { existsSync, realpathSync } = require('node:fs')
+const { realpathSync, statSync } = require('node:fs')
 const path = require('node:path')
 const { LanguageClient } = require('vscode-languageclient/node')
 
@@ -33,9 +33,9 @@ const outside = []
 const command = () => vscode.workspace.getConfiguration('silk').get('path', 'silk')
 
 // Runs the silk tool with `args` in `cwd`; one that cannot start reports status -1.
-const run = (args, cwd) =>
+const run = (args, cwd, env) =>
   new Promise((resolve) => {
-    execFile(command(), args, { cwd, maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
+    execFile(command(), args, { cwd, env, maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
       const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0
       resolve({ status, stdout: String(stdout), stderr: String(stderr) })
     })
@@ -43,8 +43,8 @@ const run = (args, cwd) =>
 
 // The version the silk tool selects in `cwd`, or undefined when `silk.path` names a compiler,
 // which runs the server itself.
-const which = async (cwd) => {
-  const result = await run(['use', 'which', '--json'], cwd)
+const which = async (cwd, env) => {
+  const result = await run(['use', 'which', '--json'], cwd, env)
   if (result.status !== 0 && result.status !== NOT_INSTALLED) {
     return undefined
   }
@@ -93,15 +93,23 @@ const under = (directory, file) => {
 }
 
 // The standard library beside a version's compiler, as `silk lsp` finds it, when it exists.
-const libraryBeside = (selected) => {
-  if (!selected?.path) {
-    return undefined
-  }
-  try {
-    const library = path.join(path.dirname(path.dirname(realpathSync(selected.path))), 'lib', 'silk', 'stdlib')
-    return existsSync(library) ? library : undefined
-  } catch {
-    return undefined
+const libraryBeside = (executable, cwd) => {
+  if (!executable) return undefined
+  const directories = path.basename(executable) === executable
+    ? (process.env.PATH ?? '').split(path.delimiter)
+    : ['']
+  for (const directory of directories) {
+    const candidate = path.resolve(cwd ?? process.cwd(), directory, executable)
+    try {
+      const resolved = realpathSync(process.platform === 'win32' && !path.extname(candidate)
+        ? candidate + '.exe' : candidate)
+      if (!statSync(resolved).isFile()) continue
+      const library = path.join(path.dirname(path.dirname(resolved)), 'lib', 'silk', 'stdlib')
+      // Package managers may symlink the library independently of the compiler.
+      return statSync(library, { throwIfNoEntry: false })?.isDirectory() ? realpathSync(library) : undefined
+    } catch {
+      // This PATH entry has no such compiler.
+    }
   }
 }
 
@@ -146,7 +154,7 @@ const installedDefault = async (cwd) => {
 // instead. A restart or stop while this waits replaces `entry`, and this start then gives up.
 const start = async (key, folder, entry) => {
   const cwd = folder?.uri.fsPath
-  const selected = await which(cwd)
+  let selected = await which(cwd)
   let env
   if (selected && !selected.installed) {
     const fallback = await installedDefault(cwd)
@@ -157,9 +165,13 @@ const start = async (key, folder, entry) => {
     )
     if (instead && choice === instead) {
       env = { ...process.env, SILK_TOOLCHAIN: fallback }
+      selected = await which(cwd, env)
     } else if (choice !== 'Install' || !(await install(cwd, selected))) {
       entry.selected = selected
+      if (key && servers.get(key) === entry) await reconcileOutside()
       return
+    } else {
+      selected = await which(cwd)
     }
   }
   if (servers.get(key) !== entry) {
@@ -167,8 +179,14 @@ const start = async (key, folder, entry) => {
   }
   // The library the server reported last time, or else the one beside its version's compiler.
   if (key) {
-    const library = libraries.get(key) ?? libraryBeside(env ? undefined : selected)
+    const executable = selected?.path ?? command()
+    entry.toolchain = JSON.stringify([executable, selected?.version, env?.SILK_TOOLCHAIN])
+    const reported = libraries.get(key)
+    const library = reported?.toolchain === entry.toolchain
+      ? reported.library : libraryBeside(executable, cwd)
     entry.library = library && !claimed(key, library) ? library : undefined
+    await reconcileOutside()
+    if (servers.get(key) !== entry) return
   }
   // Without a transport, the client speaks over stdio and adds no `--stdio` argument.
   const server = { command: command(), args: ['lsp'], options: { cwd, env } }
@@ -201,24 +219,30 @@ const start = async (key, folder, entry) => {
 // server leave the outside server.
 const adopt = async (key, entry, client) => {
   const reported = client.initializeResult?.capabilities?.experimental?.standardLibrary
-  if (typeof reported !== 'string' || servers.get(key) !== entry) {
+  if (servers.get(key) !== entry) {
     return
   }
+  if (typeof reported !== 'string') return reconcileOutside()
   const library = vscode.Uri.parse(reported).fsPath
-  libraries.set(key, library)
-  if (library !== entry.library && !claimed(key, library)) {
+  libraries.set(key, { toolchain: entry.toolchain, library })
+  const owned = claimed(key, library) ? undefined : library
+  if (owned !== entry.library) {
     await restart(key)
     return
   }
-  const before = outside.length
-  for (let at = outside.length - 1; at >= 0; at--) {
-    if (serving(outside[at]) === key) {
-      outside.splice(at, 1)
-    }
-  }
-  if (outside.length !== before) {
-    await (outside.length > 0 ? restart('') : stop(''))
-  }
+  await reconcileOutside()
+}
+
+// A toolchain change can both claim an outside file and release a previously owned stdlib.
+const reconcileOutside = async () => {
+  const files = vscode.workspace.textDocuments
+    .filter(document => document.languageId === 'silk' && document.uri.scheme === 'file'
+      && !vscode.workspace.getWorkspaceFolder(document.uri))
+    .map(document => document.uri.fsPath)
+    .filter(file => ![...servers.values()].some(entry => entry.library && under(entry.library, file)))
+  if (files.length === outside.length && files.every(file => outside.includes(file))) return
+  outside.splice(0, outside.length, ...files)
+  await (files.length ? restart('') : stop(''))
 }
 
 const folderKey = (folder) => folder?.uri.toString() ?? ''
@@ -234,10 +258,11 @@ const stop = async (key) => {
 }
 
 const restart = async (key) => {
-  await stop(key)
+  const previous = servers.get(key)
   const entry = { selected: undefined, client: undefined, library: undefined }
   servers.set(key, entry)
-  await start(key, folderOf(key), entry)
+  await previous?.client?.dispose().catch(() => {})
+  if (servers.get(key) === entry) await start(key, folderOf(key), entry)
 }
 
 const restartAll = () => Promise.all([...servers.keys()].map(restart))
@@ -299,11 +324,13 @@ exports.activate = (context) => {
       }
     }),
     vscode.workspace.onDidOpenTextDocument(ensure),
-    vscode.workspace.onDidChangeWorkspaceFolders((event) => {
+    vscode.workspace.onDidChangeWorkspaceFolders(async (event) => {
       for (const folder of event.removed) {
         libraries.delete(folderKey(folder))
-        void stop(folderKey(folder))
+        await stop(folderKey(folder))
       }
+      vscode.workspace.textDocuments.forEach(ensure)
+      await reconcileOutside()
     }),
     vscode.commands.registerCommand('silk.restartServer', restartAll),
   )
