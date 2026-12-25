@@ -2,28 +2,37 @@
 
 Language support for [Silk](https://github.com/silk-lang/silk) `.silk` files.
 
-The extension provides syntax highlighting, bracket matching, comment toggling, and
-documentation-comment continuation. It also starts the native compiler's language server,
-`silk lsp`, which reports syntax errors as you type and provides the document outline, folding,
-and Format Document. More features will come from the compiler as the server grows.
+The extension highlights Silk, matches brackets, toggles comments and continues documentation
+comments. It also starts the compiler's language server, `silk lsp`, which provides:
 
-The server runs the [silk tool](https://github.com/silk-lang/silk#install) from `PATH`. To use
-another one, or a compiler you built (`silkc`), set `silk.path` to its full path.
+- errors as you type
+- hover, go to definition, find references and rename
+- completion, inlay hints and semantic highlighting
+- the document outline, workspace symbols and reference counts above declarations
+- Format Document
 
-Each workspace folder gets its own server, started in that folder, so it runs the Silk version the
-folder's `silk.toml` pins with `silk-version`. That server also serves the standard library its
-version reads, so hover and go to definition keep working after you jump into the library. Two
-folders pinned to different versions run two servers with two compilers. When the pinned version
-is not installed, the extension offers to install it (`silk use`) or to use your default version
-instead. Editing `silk-version` restarts the folder's server on the newly selected version, and
-**Silk: Restart Language Server** restarts every server. A compiler in `silk.path` runs
-`silk lsp` as is.
+## Set up
+
+Install [Silk](https://github.com/silk-lang/silk#install):
+
+```sh
+curl -fsSL https://releases.silklang.org/install.sh | sh
+```
+
+The extension finds `silk` on `PATH` or in `~/.silk/bin`, where the installer puts it. To use a
+compiler you built, set `silk.path` to its full path. The server needs a release that ships
+`silk-lsp` next to `silk`. The extension says so when yours does not. After you install another
+release, run **Silk: Restart Language Server**.
+
+Each workspace folder gets its own server, started in that folder. Imports resolve through the
+nearest `silk.toml`, so a project needs no build first. Build once to fetch Git dependencies and to
+create generated files. Go to definition into the standard library works too.
 
 ## Develop
 
 ```sh
 bun install
-bun run test      # grammar assertions in test/grammar
+bun run test      # client tests and grammar assertions
 bun run build     # bundles src/extension.js into dist/extension.js
 bun run package   # builds silk-<version>.vsix
 ```
@@ -48,7 +57,7 @@ Select `silk`, choose a patch/minor/major bump, and describe the user-visible ch
 Commit the generated `.changeset/*.md` file with the implementation. Do not bump
 `package.json` manually.
 
-On `main`, the Release workflow runs the grammar tests and opens or updates a
+On `main`, the Release workflow runs the tests and opens or updates a
 **Release Silk** pull request. That PR updates `package.json`, refreshes `bun.lock`,
 generates `CHANGELOG.md`, and consumes the pending changesets. Merge it to publish
 the new version to the VS Code Marketplace.
@@ -97,24 +106,22 @@ The version-PR job has no Marketplace credentials or OIDC permission.
 | `language-configuration.json`   | Comments, brackets, auto-closing, indentation |
 | `src/extension.js`              | Language client that starts `silk lsp`        |
 | `test/grammar/`                 | `vscode-tmgrammar-test` scope assertions      |
+| `test/client/`                  | Tests of the language client                  |
 
 The language client in `src/` is bundled with esbuild into `dist/extension.js`, the package's
-`main`. It runs `silk use which --json` in each workspace folder, then launches `silk lsp`
-there over standard input and output. It restarts a server when `silk.path` changes or a
-`silk.toml` change selects another version; all language features come from the server.
+`main`. All language features come from the server. The client adds `silk.showReferences`, the
+command behind the reference counts.
 
 ## Grammar
 
-The grammar follows the native lexer in
-[`compiler/src/lexer`](https://github.com/silk-lang/silk/tree/main/compiler/src/lexer): its keyword
-set, `//` comments with `///` item docs and `//!` module docs, text (`"…"`, `"""…"""`), raw
-(`r"…"`), and byte (`b"…"`) literals, character literals, lifetimes (`'a`), integer and float
-literals in decimal, hex, octal, and binary, and duration literals such as `1h30m`. When the lexer
-changes, update the grammar and add an assertion under `test/grammar/`.
+The grammar follows the compiler's lexer and parser in
+[`compiler/src/lang`](https://github.com/silk-lang/silk/tree/main/compiler/src/lang). Words such as
+`effect`, `run`, `type` and `test` are keywords only where the parser reads them as such, and no
+word is a keyword after a dot. When the language changes, update the grammar and add an assertion
+under `test/grammar/`.
 
-Import paths are highlighted as module paths, even when a segment shares a name with a
-keyword or primitive type (for example, `silk.effect` or `silk.bool`). Names inside import
-braces retain their normal highlighting.
+[silk-js](https://github.com/silk-lang/silk-js) publishes this grammar for Shiki and compares it
+with its own tokenizer over the sources of the compiler.
 
 ## License
 

@@ -60,13 +60,13 @@
         "silk.path": {
           "type": "string",
           "default": "silk",
-          "description": "The silk tool, which runs the language server (`silk lsp`) with the Silk version a folder pins, as a path or a command on PATH. A compiler (`silkc`) works too and runs the server as is."
+          "description": "The Silk compiler, which runs the language server (`silk lsp`), as a path or a command on PATH. The default also finds a compiler installed in ~/.silk."
         }
       }
     }
   },
   "scripts": {
-    "test": "node --test test/client/ownership.cjs && vscode-tmgrammar-test \"test/grammar/**/*.silk\"",
+    "test": "node --test test/client/*.cjs && vscode-tmgrammar-test \"test/grammar/**/*.silk\"",
     "package": "bun run build && vsce package --no-dependencies",
     "changeset": "changeset",
     "version": "changeset version && bun install --lockfile-only",
