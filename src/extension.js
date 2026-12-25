@@ -1,88 +1,69 @@
-// Runs the native compiler's language server, `silk lsp`, over standard input and output for
-// Silk documents. Each workspace folder gets its own server, started in that folder, so the silk
-// tool runs the compiler of the Silk version the folder's `silk-version` pin selects. Before
-// starting, `silk use which --json` says whether that version is installed, and a missing one is
-// offered for installation (`silk use`) instead of failing. A `silk.path` that names a compiler
-// (`silkc`) rather than the tool runs `silk lsp` as is. Servers restart when `silk.path` changes
-// or a `silk.toml` change selects another version.
+// Runs the compiler's language server, `silk lsp`, over standard input and output for Silk
+// documents. The server analyzes one root directory, so each workspace folder gets its own.
 //
 // Every Silk file has exactly one server, or VS Code would show each hover and definition once
-// per server. A folder's server also serves the standard library its toolchain reads, so go to
+// per server. The first folder's server also serves the compiler's standard library, so go to
 // definition into the library keeps working there. Files outside every folder and library go to
 // one more server, which lists them by path.
 const vscode = require('vscode')
 const { execFile } = require('node:child_process')
-const { realpathSync, statSync } = require('node:fs')
+const { accessSync, constants, realpathSync, statSync } = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { LanguageClient } = require('vscode-languageclient/node')
 
-// The `silk use which` exit status for a selected version that is not installed.
-const NOT_INSTALLED = 3
+const INSTALL_GUIDE = 'https://github.com/silk-lang/silk#install'
 
-// Servers by workspace folder URI, each `{ selected, client, library }`, where `library` is the
+// Servers by workspace folder URI, each `{ client, library, watchers }`, where `library` is the
 // standard library directory the server also serves; the empty key serves the files in `outside`.
-// An entry without a client is a server that is starting or was declined.
+// An entry without a client is a server that is starting or could not start.
 const servers = new Map()
-
-// The standard library directory each folder's server last reported, kept across restarts.
-const libraries = new Map()
 
 // The paths of the open Silk files outside every folder and served library.
 const outside = []
 
-const command = () => vscode.workspace.getConfiguration('silk').get('path', 'silk')
+const executable = (file) => {
+  try {
+    accessSync(file, constants.X_OK)
+    return statSync(file).isFile()
+  } catch {
+    return false
+  }
+}
 
-// Runs the silk tool with `args` in `cwd`; one that cannot start reports status -1.
-const run = (args, cwd, env) =>
+// The path of the compiler `silk.path` names, or undefined when there is none. The installer
+// only prints the PATH change it needs, and an editor started from a desktop may not have it, so
+// the default also looks where the installer puts the compiler.
+const findCompiler = (cwd) => {
+  const configured = vscode.workspace.getConfiguration('silk').get('path') || 'silk'
+  if (path.basename(configured) !== configured) {
+    const home = configured.replace(/^~(?=[/\\])/, os.homedir())
+    const file = path.resolve(cwd ?? process.cwd(), home)
+    return executable(file) ? file : undefined
+  }
+  const directories = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  if (configured === 'silk') {
+    directories.push(path.join(process.env.SILK_HOME || path.join(os.homedir(), '.silk'), 'bin'))
+  }
+  return directories.map((directory) => path.join(directory, configured)).find(executable)
+}
+
+// Whether the compiler can start its language server. The first releases do not ship one.
+const hasServer = (compiler, cwd) =>
   new Promise((resolve) => {
-    execFile(command(), args, { cwd, env, maxBuffer: 1 << 20 }, (error, stdout, stderr) => {
-      const status = error ? (typeof error.code === 'number' ? error.code : -1) : 0
-      resolve({ status, stdout: String(stdout), stderr: String(stderr) })
-    })
+    execFile(compiler, ['lsp', '--version'], { cwd, timeout: 10_000 }, (error) => resolve(!error))
   })
 
-// The version the silk tool selects in `cwd`, or undefined when `silk.path` names a compiler,
-// which runs the server itself.
-const which = async (cwd, env) => {
-  const result = await run(['use', 'which', '--json'], cwd, env)
-  if (result.status !== 0 && result.status !== NOT_INSTALLED) {
-    return undefined
-  }
+// The standard library installed with a compiler, when it exists.
+const libraryBeside = (compiler) => {
   try {
-    return JSON.parse(result.stdout)
+    const prefix = path.dirname(path.dirname(realpathSync(compiler)))
+    const library = path.join(prefix, 'lib', 'silk', 'stdlib')
+    return statSync(library).isDirectory() ? realpathSync(library) : undefined
   } catch {
     return undefined
   }
 }
-
-// Where a selection came from, for messages.
-const source = (selected) => {
-  switch (selected.origin) {
-    case 'workspace':
-    case 'package':
-      return selected.manifest ?? 'silk.toml'
-    case 'environment':
-      return 'SILK_TOOLCHAIN'
-    case 'default':
-      return 'settings.toml'
-    default:
-      return 'the command line'
-  }
-}
-
-const install = (cwd, selected) =>
-  vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `Installing Silk ${selected.version}` },
-    async () => {
-      const result = await run(['use', '--json'], cwd)
-      if (result.status === 0) {
-        return true
-      }
-      const reason = result.stderr.trim().split('\n').pop() || `exit status ${result.status}`
-      void vscode.window.showErrorMessage(`Cannot install Silk ${selected.version}: ${reason}`)
-      return false
-    },
-  )
 
 // A glob pattern for the path `file`, with glob syntax escaped so it matches literally.
 const literal = (file) => file.replace(/\\/g, '/').replace(/[*?{}[\]]/g, (special) => `[${special}]`)
@@ -92,36 +73,12 @@ const under = (directory, file) => {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
 }
 
-// The standard library beside a version's compiler, as `silk lsp` finds it, when it exists.
-const libraryBeside = (executable, cwd) => {
-  if (!executable) return undefined
-  const directories = path.basename(executable) === executable
-    ? (process.env.PATH ?? '').split(path.delimiter)
-    : ['']
-  for (const directory of directories) {
-    const candidate = path.resolve(cwd ?? process.cwd(), directory, executable)
-    try {
-      const resolved = realpathSync(process.platform === 'win32' && !path.extname(candidate)
-        ? candidate + '.exe' : candidate)
-      if (!statSync(resolved).isFile()) continue
-      const library = path.join(path.dirname(path.dirname(resolved)), 'lib', 'silk', 'stdlib')
-      // Package managers may symlink the library independently of the compiler.
-      return statSync(library, { throwIfNoEntry: false })?.isDirectory() ? realpathSync(library) : undefined
-    } catch {
-      // This PATH entry has no such compiler.
-    }
-  }
-}
+// Whether `file` is in a library that a folder's server serves.
+const inLibrary = (file) =>
+  [...servers.values()].some((entry) => entry.library && under(entry.library, file))
 
-// The key of the server that serves `file`, when one does.
-const serving = (file) => {
-  for (const [key, entry] of servers) {
-    if (key && entry.library && under(entry.library, file)) {
-      return key
-    }
-  }
-  return outside.includes(file) ? '' : undefined
-}
+// Whether a server already serves `file`, which is outside every folder.
+const served = (file) => outside.includes(file) || inLibrary(file)
 
 // Whether another folder's server already serves `library`.
 const claimed = (key, library) =>
@@ -139,108 +96,77 @@ const selectorFor = (key, folder, library) => {
   return selector
 }
 
-// Your default Silk version (`silk use <version>`), when one is installed.
-const installedDefault = async (cwd) => {
-  const result = await run(['use', 'list', '--json'], cwd)
-  try {
-    return JSON.parse(result.stdout).toolchains?.find((toolchain) => toolchain.default)?.version
-  } catch {
-    return undefined
+const failed = async (message) => {
+  const guide = 'Open install guide'
+  if ((await vscode.window.showErrorMessage(message, guide)) === guide) {
+    await vscode.env.openExternal(vscode.Uri.parse(INSTALL_GUIDE))
   }
 }
 
-// Starts the server for `folder` into `entry`, first installing its version when the user
-// agrees. "Use <default>" runs the server with SILK_TOOLCHAIN set to your default version
-// instead. A restart or stop while this waits replaces `entry`, and this start then gives up.
+// Starts the server for `folder` into `entry`. A restart or stop while this waits replaces
+// `entry`, and this start then gives up.
 const start = async (key, folder, entry) => {
   const cwd = folder?.uri.fsPath
-  let selected = await which(cwd)
-  let env
-  if (selected && !selected.installed) {
-    const fallback = await installedDefault(cwd)
-    const instead = fallback && `Use ${fallback}`
-    const choice = await vscode.window.showWarningMessage(
-      `Silk ${selected.version} is pinned in ${source(selected)} but not installed.`,
-      ...(instead ? ['Install', instead] : ['Install']),
+  const compiler = findCompiler(cwd)
+  if (!compiler) {
+    void failed(
+      'Cannot find the Silk compiler. Install Silk or set "silk.path", then run "Silk: Restart Language Server".',
     )
-    if (instead && choice === instead) {
-      env = { ...process.env, SILK_TOOLCHAIN: fallback }
-      selected = await which(cwd, env)
-    } else if (choice !== 'Install' || !(await install(cwd, selected))) {
-      entry.selected = selected
-      if (key && servers.get(key) === entry) await reconcileOutside()
-      return
-    } else {
-      selected = await which(cwd)
-    }
+    return
   }
+  const starts = await hasServer(compiler, cwd)
   if (servers.get(key) !== entry) {
     return
   }
-  // The library the server reported last time, or else the one beside its version's compiler.
+  if (!starts) {
+    void failed(
+      `The Silk compiler at ${compiler} has no working language server. Install the latest release, ` +
+        'then run "Silk: Restart Language Server".',
+    )
+    return
+  }
   if (key) {
-    const executable = selected?.path ?? command()
-    entry.toolchain = JSON.stringify([executable, selected?.version, env?.SILK_TOOLCHAIN])
-    const reported = libraries.get(key)
-    const library = reported?.toolchain === entry.toolchain
-      ? reported.library : libraryBeside(executable, cwd)
+    const library = libraryBeside(compiler)
     entry.library = library && !claimed(key, library) ? library : undefined
     await reconcileOutside()
     if (servers.get(key) !== entry) return
   }
+  // The server reads imports, manifests and C headers from disk, and must hear when they change.
+  if (folder) {
+    entry.watchers = ['**/*.{silk,c,h}', '**/{silk.toml,compile_commands.json}'].map((pattern) =>
+      vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, pattern)),
+    )
+  }
   // Without a transport, the client speaks over stdio and adds no `--stdio` argument.
-  const server = { command: command(), args: ['lsp'], options: { cwd, env } }
+  const server = { command: compiler, args: ['lsp'], options: { cwd } }
   const client = new LanguageClient(
     'silk',
     folder ? `Silk (${folder.name})` : 'Silk',
     { run: server, debug: server },
-    { documentSelector: selectorFor(key, folder, entry.library), workspaceFolder: folder },
+    {
+      documentSelector: selectorFor(key, folder, entry.library),
+      workspaceFolder: folder,
+      synchronize: { fileEvents: entry.watchers },
+    },
   )
-  // A server forced onto the default is reselected on the next manifest change.
-  entry.selected = env ? undefined : selected
   entry.client = client
   try {
     await client.start()
-    if (key) {
-      await adopt(key, entry, client)
-    }
   } catch (error) {
-    const compiler = selected ? `Silk ${selected.version}` : command()
     void vscode.window.showErrorMessage(
-      `${compiler} could not start its language server (silk lsp). Compilers older than the ` +
-        `language server have none; pin a newer one with "silk set <version>", then "silk use". ` +
-        `${error?.message ?? ''}`.trim(),
+      `${compiler} could not start its language server (silk lsp). ${error?.message ?? ''}`.trim(),
     )
   }
 }
 
-// Records the standard library the started server reports reading. A library other than the one
-// the server was started with restarts it to serve that one; files that now have a folder's
-// server leave the outside server.
-const adopt = async (key, entry, client) => {
-  const reported = client.initializeResult?.capabilities?.experimental?.standardLibrary
-  if (servers.get(key) !== entry) {
-    return
-  }
-  if (typeof reported !== 'string') return reconcileOutside()
-  const library = vscode.Uri.parse(reported).fsPath
-  libraries.set(key, { toolchain: entry.toolchain, library })
-  const owned = claimed(key, library) ? undefined : library
-  if (owned !== entry.library) {
-    await restart(key)
-    return
-  }
-  await reconcileOutside()
-}
-
-// A toolchain change can both claim an outside file and release a previously owned stdlib.
+// A server that starts or stops can claim an outside file or release one of the library.
 const reconcileOutside = async () => {
   const files = vscode.workspace.textDocuments
-    .filter(document => document.languageId === 'silk' && document.uri.scheme === 'file'
+    .filter((document) => document.languageId === 'silk' && document.uri.scheme === 'file'
       && !vscode.workspace.getWorkspaceFolder(document.uri))
-    .map(document => document.uri.fsPath)
-    .filter(file => ![...servers.values()].some(entry => entry.library && under(entry.library, file)))
-  if (files.length === outside.length && files.every(file => outside.includes(file))) return
+    .map((document) => document.uri.fsPath)
+    .filter((file) => !inLibrary(file))
+  if (files.length === outside.length && files.every((file) => outside.includes(file))) return
   outside.splice(0, outside.length, ...files)
   await (files.length ? restart('') : stop(''))
 }
@@ -250,18 +176,28 @@ const folderKey = (folder) => folder?.uri.toString() ?? ''
 const folderOf = (key) =>
   key ? vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(key)) : undefined
 
+const dispose = async (entry) => {
+  entry?.watchers?.forEach((watcher) => watcher.dispose())
+  // Disposes the client whatever state it is in, including after it gave up on a crashing server.
+  await entry?.client?.dispose().catch(() => {})
+}
+
 const stop = async (key) => {
   const previous = servers.get(key)
   servers.delete(key)
-  // Disposes the client whatever state it is in, including after it gave up on a crashing server.
-  await previous?.client?.dispose().catch(() => {})
+  await dispose(previous)
+}
+
+const reserve = (key) => {
+  const entry = { client: undefined, library: undefined, watchers: undefined }
+  servers.set(key, entry)
+  return entry
 }
 
 const restart = async (key) => {
   const previous = servers.get(key)
-  const entry = { selected: undefined, client: undefined, library: undefined }
-  servers.set(key, entry)
-  await previous?.client?.dispose().catch(() => {})
+  const entry = reserve(key)
+  await dispose(previous)
   if (servers.get(key) === entry) await start(key, folderOf(key), entry)
 }
 
@@ -276,7 +212,7 @@ const ensure = (document) => {
   const folder = vscode.workspace.getWorkspaceFolder(document.uri)
   if (!folder) {
     const file = document.uri.fsPath
-    if (serving(file) === undefined) {
+    if (!served(file)) {
       outside.push(file)
       void restart('')
     }
@@ -284,40 +220,21 @@ const ensure = (document) => {
   }
   const key = folderKey(folder)
   if (!servers.has(key)) {
-    const entry = { selected: undefined, client: undefined, library: undefined }
-    servers.set(key, entry)
-    void start(key, folder, entry)
+    void start(key, folder, reserve(key))
   }
 }
 
-// After a `silk.toml` change, restarts each server whose folder now selects another version, or
-// whose missing version has since been installed.
-const reselect = async () => {
-  for (const [key, entry] of [...servers]) {
-    const selected = await which(folderOf(key)?.uri.fsPath)
-    const before = entry.selected
-    if (
-      selected?.version !== before?.version ||
-      selected?.installed !== before?.installed ||
-      selected?.path !== before?.path
-    ) {
-      await restart(key)
-    }
-  }
+// Runs a reference count shown above a declaration. The server sends plain JSON arguments, and
+// the editor's own command takes its own types.
+const showReferences = async (target, at) => {
+  const uri = vscode.Uri.parse(target)
+  const position = new vscode.Position(at.line, at.character)
+  const locations = await vscode.commands.executeCommand('vscode.executeReferenceProvider', uri, position)
+  await vscode.commands.executeCommand('editor.action.showReferences', uri, position, locations ?? [])
 }
 
 exports.activate = (context) => {
-  const manifests = vscode.workspace.createFileSystemWatcher('**/silk.toml')
-  let pending
-  const changed = () => {
-    clearTimeout(pending)
-    pending = setTimeout(() => void reselect(), 300)
-  }
   context.subscriptions.push(
-    manifests,
-    manifests.onDidChange(changed),
-    manifests.onDidCreate(changed),
-    manifests.onDidDelete(changed),
     vscode.workspace.onDidChangeConfiguration((change) => {
       if (change.affectsConfiguration('silk.path')) {
         void restartAll()
@@ -326,13 +243,13 @@ exports.activate = (context) => {
     vscode.workspace.onDidOpenTextDocument(ensure),
     vscode.workspace.onDidChangeWorkspaceFolders(async (event) => {
       for (const folder of event.removed) {
-        libraries.delete(folderKey(folder))
         await stop(folderKey(folder))
       }
       vscode.workspace.textDocuments.forEach(ensure)
       await reconcileOutside()
     }),
     vscode.commands.registerCommand('silk.restartServer', restartAll),
+    vscode.commands.registerCommand('silk.showReferences', showReferences),
   )
   vscode.workspace.textDocuments.forEach(ensure)
 }

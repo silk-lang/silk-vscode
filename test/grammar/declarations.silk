@@ -6,95 +6,99 @@
 // <--- comment.line.documentation.silk
 //// Four slashes are an ordinary comment.
 // <---- comment.line.double-slash.silk
+/* A block comment /* does not nest */ const
+// <-- comment.block.silk
+//                                  ^^ comment.block.silk
+//                                     ^^^^^ storage.type.silk
 
-import silk.ownership { Copy }
+import std.collections.vec { Vec }
 // <------ keyword.other.import.silk
-//                      ^^^^ entity.name.type.silk
-//     ^^^^^^^^^^^^^^ meta.path.import.silk
+//     ^^^^^^^^^^^^^^^^^^^ meta.path.import.silk
+//                           ^^^ entity.name.type.silk
+import lang.effect.bool as flags
+//          ^^^^^^ meta.path.import.silk - storage.modifier.effect.silk
+//                 ^^^^ meta.path.import.silk - support.type.primitive.silk
+//                      ^^ keyword.other.import.silk
+import c "stdio.h"
+//     ^ keyword.other.import.silk
+//        ^^^^^^^ string.quoted.double.silk
+test import std.testing { expectOk }
+// <---- keyword.other.test.silk
+//   ^^^^^^ keyword.other.import.silk
 
-import silk.effect { Effect }
-//          ^^^^^^ meta.path.import.silk - storage.modifier.silk
-//                   ^^^^^^ entity.name.type.silk
-import silk.bool
-//          ^^^^ meta.path.import.silk - support.type.primitive.silk
-import silk.i32 as integers // effect
-//          ^^^ meta.path.import.silk - support.type.primitive.silk
-//              ^^ keyword.other.import.silk
-//                          ^^^^^^^^^ comment.line.double-slash.silk
-import Release { Pending }
-//     ^^^^^^^ meta.path.import.silk - entity.name.type.silk
-//               ^^^^^^^ entity.name.type.silk
-import silk.effect.bool
-//     ^^^^^^^^^^^^^^^^ meta.path.import.silk
-//          ^^^^^^ - storage.modifier.silk
-//                 ^^^^ - support.type.primitive.silk
-let enabled: bool = true
-//           ^^^^ support.type.primitive.silk
-
-pub struct Span {
+pub owned struct Span<'a> {
 // <--- storage.modifier.silk
-//  ^^^^^^ storage.type.struct.silk
-//         ^^^^ entity.name.type.silk
-  pub start: usize
+//  ^^^^^ storage.modifier.silk
+//        ^^^^^^ storage.type.struct.silk
+//               ^^^^ entity.name.type.silk
+//                    ^^ storage.modifier.lifetime.silk
+  pub start: usize,
 //           ^^^^^ support.type.primitive.silk
+  type: str,
+//^^^^ - storage.type.silk
+//      ^^^ support.type.primitive.silk
 }
 
-pub union Token {
-//  ^^^^^ storage.type.union.silk
-//        ^^^^^ entity.name.type.silk
-  Identifier {pub span: Span},
+pub interface Codec {
+//  ^^^^^^^^^ storage.type.interface.silk
+//            ^^^^^ entity.name.type.silk
+  type Item
+//^^^^ storage.type.type.silk
+//     ^^^^ entity.name.type.silk
 }
 
-impl Copy for Span {}
+impl<K> Copy for Span<K> {}
 // <---- storage.type.silk
-//        ^^^ keyword.control.silk
+//      ^^^^ entity.name.type.silk
+//           ^^^ keyword.control.silk
 
-pub effect fn parse<'a>(source: string<'a>, mut count: &mut i32) -> Self ! OutOfMemoryError {
-//  ^^^^^^ storage.modifier.silk
+pub effect fn drop(self: &mut Self, sink: &mut dyn Writer) -> u8 ! IoError ? Clock {
+//  ^^^^^^ storage.modifier.effect.silk
 //         ^^ storage.type.function.silk
-//            ^^^^^ entity.name.function.silk
-//                  ^^ storage.modifier.lifetime.silk
-//                   ^ entity.name.type.lifetime.silk
-//                                                               ^^ keyword.operator.arrow.silk
-//                                                                  ^^^^ storage.type.self.silk
-//                                                                       ^ keyword.operator.silk
-  let mut index = self.start
+//            ^^^^ entity.name.function.silk
+//                 ^^^^ variable.language.self.silk
+//                            ^^^^ storage.type.self.silk
+//                                             ^^^ storage.modifier.silk
+//                                                         ^^ keyword.operator.arrow.silk
+//                                                            ^^ support.type.primitive.silk
+//                                                               ^ keyword.operator.silk
+  var count = run self.load<u8>(1)
 //^^^ storage.type.silk
-//    ^^^ storage.modifier.silk
-//                ^^^^ variable.language.self.silk
-  while index < 8 {
+//            ^^^ keyword.other.run.silk
+//                     ^^^^ entity.name.function.call.silk
+  const wide = @cast<u32>(self.type)
+//^^^^^ storage.type.silk
+//              ^^^^ entity.name.function.builtin.silk
+//                   ^^^ support.type.primitive.silk
+//                             ^^^^ variable.other.property.silk
+  while (count < 8 && done()) { count++ }
 //^^^^^ keyword.control.silk
-    if index == 0 && done() { break } else { continue }
-//           ^^ keyword.operator.comparison.silk
-//                ^^ keyword.operator.logical.silk
-//                   ^^^^ entity.name.function.call.silk
-//                            ^^^^^ keyword.control.silk
-  }
-  let value = source |> byteAt(0)
-//                   ^^ keyword.operator.pipeline.silk
-  fail OutOfMemoryError {}
-//^^^^ keyword.control.silk
-  return true
-//^^^^^^ keyword.control.silk
-//       ^^^^ constant.language.boolean.silk
+//             ^ keyword.operator.comparison.silk
+//                 ^^ keyword.operator.logical.silk
+//                    ^^^^ entity.name.function.call.silk
+//                                   ^^ keyword.operator.increment.silk
+  match next { .Some(v) => v, .None => { fail .Closed } }
+//^^^^^ keyword.control.silk
+//              ^^^^ entity.name.type.silk
+//                      ^^ keyword.operator.arrow.silk
+//                                       ^^^^ keyword.control.silk
+  static if (text.len == 0) { return nullptr }
+//^^^^^^ storage.modifier.silk
+//       ^^ keyword.control.silk
+//                ^^^ variable.other.property.silk
+//                                   ^^^^^^^ constant.language.null.silk
+  count <<= values[1..n].len |> clamp(0, 9)
+//      ^^^ keyword.operator.assignment.compound.silk
+//                  ^^ keyword.operator.range.silk
+//                           ^^ keyword.operator.pipeline.silk
 }
 
-@inlineAlways
-// <- punctuation.definition.annotation.silk
-//^^^^^^^^^^^^ entity.name.function.decorator.silk
-@foreign(memory: "read", noCapture: ("buffer"))
-//^^^^^^ entity.name.function.decorator.silk
-//               ^^^^^^ string.quoted.double.silk
-unsafe extern "C" fn sort(buffer: *mut u8) -> () as "sort"
-fn read(value: &Port #Reader) -> () {
-//                   ^ keyword.operator.role.silk
-//                    ^^^^^^ entity.name.type.role.silk
-  return
+test "names that are keywords elsewhere" {
+// <---- keyword.other.test.silk
+  var run = move + effect.test(in)
+//    ^^^ - keyword
+//          ^^^^ - storage.modifier.silk
+//                 ^^^^^^ - storage.modifier.effect.silk
+//                        ^^^^ entity.name.function.call.silk
+//                             ^^ - keyword
 }
-
-pub ambient service Sink default sinks.Quiet {}
-//  ^^^^^^^ storage.modifier.silk
-//          ^^^^^^^ storage.type.service.silk
-//                  ^^^^ entity.name.type.silk
-//                       ^^^^^^^ storage.modifier.silk
-//                               ^^^^^^^^^^^ entity.name.type.silk
