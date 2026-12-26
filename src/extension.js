@@ -11,16 +11,26 @@ const { accessSync, constants, realpathSync, statSync } = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { LanguageClient } = require('vscode-languageclient/node')
+const { createLibrary } = require('./library')
 
 const INSTALL_GUIDE = 'https://github.com/silk-lang/silk#install'
 
 // Servers by workspace folder URI, each `{ client, library, watchers }`, where `library` is the
 // standard library directory the server also serves; the empty key serves the files in `outside`.
-// An entry without a client is a server that is starting or could not start.
+// An entry without a client is a server that is starting or could not start. Once it answers,
+// it is `ready`.
 const servers = new Map()
 
 // The paths of the open Silk files outside every folder and served library.
 const outside = []
+
+// The library in the Explorer comes from the first server that can list it.
+const tree = createLibrary(
+  () =>
+    [...servers.values()].find(
+      ({ ready, client }) => ready && client.initializeResult?.capabilities.experimental?.silkModules,
+    )?.client,
+)
 
 const executable = (file) => {
   try {
@@ -152,6 +162,8 @@ const start = async (key, folder, entry) => {
   entry.client = client
   try {
     await client.start()
+    entry.ready = servers.get(key) === entry
+    tree.refresh()
   } catch (error) {
     void vscode.window.showErrorMessage(
       `${compiler} could not start its language server (silk lsp). ${error?.message ?? ''}`.trim(),
@@ -185,11 +197,12 @@ const dispose = async (entry) => {
 const stop = async (key) => {
   const previous = servers.get(key)
   servers.delete(key)
+  tree.refresh()
   await dispose(previous)
 }
 
 const reserve = (key) => {
-  const entry = { client: undefined, library: undefined, watchers: undefined }
+  const entry = { client: undefined, library: undefined, watchers: undefined, ready: false }
   servers.set(key, entry)
   return entry
 }
@@ -248,7 +261,11 @@ exports.activate = (context) => {
       vscode.workspace.textDocuments.forEach(ensure)
       await reconcileOutside()
     }),
+    vscode.window.registerTreeDataProvider('silk.library', tree.provider),
     vscode.commands.registerCommand('silk.restartServer', restartAll),
+    vscode.commands.registerCommand('silk.library.search', () =>
+      vscode.commands.executeCommand('workbench.action.showAllSymbols'),
+    ),
     vscode.commands.registerCommand('silk.showReferences', showReferences),
   )
   vscode.workspace.textDocuments.forEach(ensure)

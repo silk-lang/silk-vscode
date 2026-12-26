@@ -8,8 +8,14 @@ comments. It also starts the compiler's language server, `silk lsp`, which provi
 - errors as you type
 - hover, go to definition, find references and rename
 - completion, inlay hints and semantic highlighting
+- completion of modules and names in imports, and of names that are not imported yet, which adds
+  the import. A quick fix imports a name that is already in the code.
 - the document outline, workspace symbols and reference counts above declarations
 - Format Document
+
+**Silk Standard Library** in the Explorer lists every module with its functions and types. Click one
+to read its source, or point at it for its documentation. Go to Symbol in Workspace searches the
+library too.
 
 ## Set up
 
@@ -105,6 +111,7 @@ The version-PR job has no Marketplace credentials or OIDC permission.
 | `syntaxes/silk.tmLanguage.json` | TextMate grammar (`source.silk`)              |
 | `language-configuration.json`   | Comments, brackets, auto-closing, indentation |
 | `src/extension.js`              | Language client that starts `silk lsp`        |
+| `src/library.js`                | The standard library in the Explorer          |
 | `test/grammar/`                 | `vscode-tmgrammar-test` scope assertions      |
 | `test/client/`                  | Tests of the language client                  |
 

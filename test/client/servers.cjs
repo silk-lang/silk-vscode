@@ -6,7 +6,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const { fileURLToPath, pathToFileURL } = require('node:url')
 
-const extension = fs.readFileSync(path.join(__dirname, '../../src/extension.js'), 'utf8')
+const source = (name) => fs.readFileSync(path.join(__dirname, '../../src', name), 'utf8')
 const uri = (file) => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href })
 const settle = async () => {
   for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setImmediate(resolve))
@@ -37,7 +37,11 @@ const editor = (t) => {
       this.patterns = Array.from(options.documentSelector, (filter) => filter.pattern)
       state.clients.push(this)
     }
-    async start() {}
+    async start() { this.initializeResult = { capabilities: { experimental: { silkModules: true } } } }
+    async sendRequest(method, params) {
+      if (method === 'silk/exports') return [{ name: 'read', kind: 12, detail: 'fn read()', uri: params.uri, range: { start: { line: 4, character: 7 }, end: { line: 4, character: 11 } } }]
+      return ['std.os.fs', 'std.fs.basic', 'std.fs'].map((name) => ({ name, documentation: `About ${name}.\nMore.`, uri: `file:///${name}` }))
+    }
     async dispose() { this.disposed = true }
   }
   const vscode = {
@@ -45,14 +49,24 @@ const editor = (t) => {
     Uri: { parse: (text) => uri(fileURLToPath(text)) },
     Position: class { constructor(line, character) { Object.assign(this, { line, character }) } },
     RelativePattern: class {},
+    Range: class { constructor(...at) { this.at = at } },
+    EventEmitter: class { fire() {} },
+    TreeItem: class { constructor(label, state) { Object.assign(this, { label, state }) } },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1 },
+    ThemeIcon: class {},
+    MarkdownString: class { appendCodeblock() {} appendMarkdown() {} },
     commands: {
       registerCommand: (name, run) => { commands[name] = run },
       executeCommand: async (...call) => { state.ran.push(call); return ['a location'] },
     },
-    window: { showErrorMessage: async (message) => { state.errors.push(message) } },
+    window: { registerTreeDataProvider: (_id, provider) => { state.tree = provider }, showErrorMessage: async (message) => { state.errors.push(message) } },
   }
-  const context = {
-    exports: {}, console,
+  const load = (name) => {
+    const context = { exports: {}, console, ...globals }
+    vm.runInNewContext(source(name), context)
+    return context.exports
+  }
+  const globals = {
     process: { env: { PATH: path.join(root, 'path'), SILK_HOME: path.join(root, 'home') }, cwd: () => root },
     require: (name) => {
       if (name === 'vscode') return vscode
@@ -60,11 +74,11 @@ const editor = (t) => {
       if (name === 'node:child_process') return {
         execFile: (file, _args, _options, done) => setImmediate(() => done(state.serverless.has(file) ? new Error('exit 1') : null)),
       }
+      if (name === './library') return load('library.js')
       return require(name)
     },
   }
-  vm.runInNewContext(extension, context)
-  context.exports.activate({ subscriptions: [] })
+  load('extension.js').activate({ subscriptions: [] })
 
   // Installs a compiler the way the installer does: `bin/silk` links into a version directory.
   state.install = (home, version = 'one') => {
@@ -153,4 +167,24 @@ test('a reference count opens its references', async (t) => {
   assert.equal(target.fsPath, file)
   assert.deepEqual({ ...at }, { line: 3, character: 7 })
   assert.deepEqual(locations, ['a location'])
+})
+
+test('the standard library is a tree of modules and names', async (t) => {
+  const e = editor(t)
+  e.install('home')
+  assert.equal((await e.tree.getChildren()).length, 0)
+  await e.show(path.join(e.root, 'left/main.silk'))
+  const labels = (list) => Array.from(list, (entry) => e.tree.getTreeItem(entry).label)
+
+  // `std.os` is only a directory, so it opens no file.
+  const roots = await e.tree.getChildren()
+  assert.deepEqual(labels(roots), ['fs', 'os'])
+  assert.equal(e.tree.getTreeItem(roots[1]).command, undefined)
+  assert.deepEqual(labels(await e.tree.getChildren(roots[1])), ['fs'])
+
+  const inside = await e.tree.getChildren(roots[0])
+  assert.deepEqual(labels(inside), ['basic', 'read'])
+  assert.equal(e.tree.getTreeItem(roots[0]).description, 'About std.fs.')
+  const [, { selection }] = e.tree.getTreeItem(inside[1]).command.arguments
+  assert.deepEqual(Array.from(selection.at), [4, 7, 4, 11])
 })
